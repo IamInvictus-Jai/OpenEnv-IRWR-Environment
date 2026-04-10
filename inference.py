@@ -1,4 +1,3 @@
-import asyncio
 import json
 import os
 from typing import List, Optional
@@ -6,10 +5,9 @@ from openai import OpenAI
 
 from irwr_env import IRWREnv, IRWRAction
 
-API_KEY = os.getenv("API_KEY") or os.getenv("HF_TOKEN")
+API_KEY = os.getenv("API_KEY") or os.getenv("HF_TOKEN", "")
 API_BASE_URL = os.getenv("API_BASE_URL", "https://api.openai.com/v1")
 MODEL_NAME = os.getenv("MODEL_NAME", "gpt-4o-mini")
-IMAGE_NAME = os.getenv("IMAGE_NAME", "")
 ENV_URL = os.getenv("ENV_URL", "http://localhost:8000")
 
 SEED = 42
@@ -19,6 +17,8 @@ TEMPERATURE = 0.2
 MAX_TOKENS = 300
 
 TASKS = ["easy_oom_restart", "medium_db_cascade", "hard_bad_config"]
+
+llm_client = OpenAI(base_url=API_BASE_URL, api_key=API_KEY)
 
 SYSTEM_PROMPT = """You are an autonomous Tier-2 on-call incident response engineer.
 You receive production incident alerts with server logs. Use your tools to diagnose and fix it.
@@ -44,24 +44,9 @@ Rules:
 - Respond with ONLY a valid JSON object, no explanation"""
 
 
-def log_start(task: str) -> None:
-    print(f"[START] task={task} env={BENCHMARK} model={MODEL_NAME}", flush=True)
-
-
-def log_step(step: int, action: str, reward: float, done: bool, error: Optional[str]) -> None:
-    err = error if error else "null"
-    safe_action = action.replace("\n", " ")[:120]
-    print(f"[STEP] step={step} action={safe_action} reward={reward:.2f} done={str(done).lower()} error={err}", flush=True)
-
-
-def log_end(success: bool, steps: int, score: float, rewards: List[float]) -> None:
-    rewards_str = ",".join(f"{r:.2f}" for r in rewards)
-    print(f"[END] success={str(success).lower()} steps={steps} score={score:.3f} rewards={rewards_str}", flush=True)
-
-
-def ask_llm(client: OpenAI, messages: list) -> str:
+def ask_llm(messages: list) -> str:
     try:
-        resp = client.chat.completions.create(
+        resp = llm_client.chat.completions.create(
             model=MODEL_NAME,
             messages=messages,
             temperature=TEMPERATURE,
@@ -87,7 +72,22 @@ def parse_action(text: str) -> Optional[IRWRAction]:
         return None
 
 
-async def run_task(client: OpenAI, task: str) -> float:
+def log_start(task: str) -> None:
+    print(f"[START] task={task} env={BENCHMARK} model={MODEL_NAME}", flush=True)
+
+
+def log_step(step: int, action: str, reward: float, done: bool, error: Optional[str]) -> None:
+    err = error if error else "null"
+    safe_action = action.replace("\n", " ")[:120]
+    print(f"[STEP] step={step} action={safe_action} reward={reward:.2f} done={str(done).lower()} error={err}", flush=True)
+
+
+def log_end(success: bool, steps: int, score: float, rewards: List[float]) -> None:
+    rewards_str = ",".join(f"{r:.2f}" for r in rewards)
+    print(f"[END] success={str(success).lower()} steps={steps} score={score:.3f} rewards={rewards_str}", flush=True)
+
+
+def run_task(task: str) -> float:
     rewards: List[float] = []
     steps_taken = 0
     score = 0.001
@@ -95,34 +95,33 @@ async def run_task(client: OpenAI, task: str) -> float:
 
     log_start(task)
 
-    connect = IRWREnv.from_docker_image(IMAGE_NAME) if IMAGE_NAME else IRWREnv(base_url=ENV_URL)
-
     try:
-        async with connect as env:
-            result = await env.reset(seed=SEED, task=task)
+        with IRWREnv(base_url=ENV_URL).sync() as env:
+            result = env.reset(seed=SEED, task=task)
             obs = result.observation
+            done = result.done
 
             messages = [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": f"Incident Alert:\n{obs.alert_summary}" + 
+                {"role": "user", "content": f"Incident Alert:\n{obs.alert_summary}" +
                  (f"\n\nRunbook:\n{obs.runbook_hint}" if obs.runbook_hint else "")},
             ]
 
             for step in range(1, MAX_STEPS + 1):
-                if result.done:
+                if done:
                     break
 
-                raw = ask_llm(client, messages)
+                raw = ask_llm(messages)
                 action = parse_action(raw)
 
                 if action is None:
                     action = IRWRAction(
                         action="execute_remediation",
                         remediation_type="restart_service",
-                        target="unknown-service",
+                        target="unknown",
                     )
 
-                result = await env.step(action)
+                result = env.step(action)
                 obs = result.observation
                 reward = result.reward if result.reward is not None else 0.0
                 done = result.done
@@ -144,28 +143,24 @@ async def run_task(client: OpenAI, task: str) -> float:
                 if done:
                     break
 
-            score = max(0.001, min(0.999, sum(rewards)))
-            success = score >= 0.5
+        score = max(0.001, min(0.999, sum(rewards)))
+        success = score >= 0.5
 
     except Exception as e:
         print(f"[DEBUG] Episode error: {type(e).__name__}: {e}", flush=True)
 
-    finally:
-        log_end(success, steps_taken, score, rewards)
-
+    log_end(success, steps_taken, score, rewards)
     return score
 
 
-async def main():
+def main():
     if not API_KEY:
         print("[ERROR] API_KEY or HF_TOKEN environment variable required", flush=True)
         return
 
-    client = OpenAI(base_url=API_BASE_URL, api_key=API_KEY)
-
     for task in TASKS:
-        await run_task(client, task)
+        run_task(task)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
