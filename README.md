@@ -1,8 +1,8 @@
 ---
 title: IRWR Environment Server
 emoji: 🚨
-colorFrom: red
-colorTo: orange
+colorFrom: yellow
+colorTo: red
 sdk: docker
 pinned: false
 app_port: 8000
