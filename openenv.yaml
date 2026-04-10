@@ -1,0 +1,33 @@
+spec_version: 1
+name: irwr_env
+version: 1.0.0
+type: space
+runtime: fastapi
+app: server.app:app
+port: 8000
+
+description: >
+  Incident Response War Room simulates live production outages where
+  an AI agent must diagnose root causes from noisy server logs and
+  execute correct remediation sequences within a step budget.
+
+tags:
+  - devops
+  - incident-response
+  - causal-reasoning
+  - multi-turn
+
+tasks:
+  - id: easy_oom_restart
+    difficulty: easy
+    max_steps: 10
+  - id: medium_db_cascade
+    difficulty: medium
+    max_steps: 10
+  - id: hard_bad_config
+    difficulty: hard
+    max_steps: 10
+
+reward_range: [0.001, 0.999]
+observation_type: json
+action_type: json
